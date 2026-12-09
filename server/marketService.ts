@@ -5,7 +5,7 @@ import type {
   MarketDashboardResponse,
   MarketStatusInfo,
   TrackedSymbol,
-} from '../src/types/market.ts';
+} from '../src/types/market';
 
 interface TrackedAssetConfig {
   symbol: TrackedSymbol;
@@ -325,42 +325,62 @@ function subtractThreeCalendarMonths(isoDate: string): string {
   return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
 
+const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+  Origin: 'https://finance.yahoo.com',
+  Referer: 'https://finance.yahoo.com/',
+} as const;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function fetchYahooChart(symbol: TrackedSymbol, nowSec: number): Promise<YahooChartResult> {
   let lastError: Error | null = null;
+  const maxAttemptsPerHost = 2;
 
-  for (const host of YAHOO_CHART_HOSTS) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const url = `${host}/${encodeURIComponent(symbol)}?period1=0&period2=${nowSec}&interval=1d&includePrePost=false`;
-      const response = await fetch(url, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; IndexMonitor/1.0)',
-          Accept: 'application/json',
-        },
-      });
+  for (let attempt = 0; attempt < maxAttemptsPerHost; attempt += 1) {
+    // Alternate host order between retries so a rate-limited edge host is bypassed
+    const hosts = attempt === 0 ? YAHOO_CHART_HOSTS : [...YAHOO_CHART_HOSTS].reverse();
 
-      if (!response.ok) {
-        throw new Error(`Upstream provider returned HTTP ${response.status}`);
+    for (const host of hosts) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const url = `${host}/${encodeURIComponent(symbol)}?period1=0&period2=${nowSec}&interval=1d&includePrePost=false`;
+        const response = await fetch(url, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: BROWSER_HEADERS,
+        });
+
+        if (!response.ok) {
+          throw new Error(`Upstream provider returned HTTP ${response.status}`);
+        }
+
+        const payload = (await response.json()) as YahooChartResponse;
+        if (payload.chart?.error) {
+          throw new Error(payload.chart.error.description || payload.chart.error.code || 'Provider error');
+        }
+
+        const result = payload.chart?.result?.[0];
+        if (!result || !result.meta) {
+          throw new Error('Provider returned an empty chart payload');
+        }
+
+        return result;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error('Unknown upstream fetch error');
+      } finally {
+        clearTimeout(timeout);
       }
+    }
 
-      const payload = (await response.json()) as YahooChartResponse;
-      if (payload.chart?.error) {
-        throw new Error(payload.chart.error.description || payload.chart.error.code || 'Provider error');
-      }
-
-      const result = payload.chart?.result?.[0];
-      if (!result || !result.meta) {
-        throw new Error('Provider returned an empty chart payload');
-      }
-
-      return result;
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error('Unknown upstream fetch error');
-    } finally {
-      clearTimeout(timeout);
+    if (attempt < maxAttemptsPerHost - 1) {
+      await delay(400 * (attempt + 1));
     }
   }
 
