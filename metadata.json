@@ -1,0 +1,6 @@
+{
+  "name": "US Market Index Monitor",
+  "description": "Live dark-mode financial dashboard tracking S&P 500 (^GSPC) and Nasdaq 100 (^NDX) against their all-time highs and rolling 3-month lows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
